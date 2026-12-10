@@ -1,0 +1,52 @@
+name: Sync PR Status to ClickUp
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, closed]
+
+jobs:
+  update-clickup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update ClickUp Task Status
+        env:
+          CLICKUP_API_TOKEN: ${{ secrets.CLICKUP_API_TOKEN }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if [ -z "$CLICKUP_API_TOKEN" ]; then
+            echo "Secret CLICKUP_API_TOKEN não configurado na organização. Pulando sincronização."
+            exit 0
+          fi
+
+          TEXT="${PR_BRANCH} ${PR_TITLE} ${PR_BODY}"
+          TASK_ID=$(echo "$TEXT" | grep -oEi 'CU-[a-zA-Z0-9]+' | head -n1 | sed 's/CU-//I')
+
+          if [ -z "$TASK_ID" ]; then
+            echo "Nenhum ID do ClickUp (CU-xxxxx) encontrado neste PR. Pulando."
+            exit 0
+          fi
+
+          if [ "$PR_ACTION" = "closed" ] && [ "$PR_MERGED" = "true" ] && [ "$PR_BASE" = "main" ]; then
+            NEW_STATUS="done (dod)"
+          elif [ "$PR_ACTION" = "opened" ] || [ "$PR_ACTION" = "reopened" ] || [ "$PR_ACTION" = "ready_for_review" ]; then
+            NEW_STATUS="review (qa)"
+          else
+            echo "Evento ($PR_ACTION / merged=$PR_MERGED) não exige troca de status."
+            exit 0
+          fi
+
+          echo "Atualizando tarefa $TASK_ID para status: $NEW_STATUS"
+          HTTP_CODE=$(curl -s -o /tmp/resp.json -w "%{http_code}" \
+            -X PUT "https://api.clickup.com/api/v2/task/${TASK_ID}" \
+            -H "Authorization: ${CLICKUP_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"status\": \"${NEW_STATUS}\"}")
+
+          echo "HTTP $HTTP_CODE"
+          cat /tmp/resp.json
+          test "$HTTP_CODE" -ge 200 -a "$HTTP_CODE" -lt 300
